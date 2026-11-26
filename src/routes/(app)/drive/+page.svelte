@@ -27,6 +27,7 @@
 	import { invalidateAll } from '$app/navigation';
 	import { toast } from 'svelte-sonner';
 	import { media, downloadFileClient } from '$lib/client/mediaState.svelte';
+	import { uploadState } from '$lib/client/uploadState.svelte';
 	import { confirmDelete, confirmDeleteMultiple } from '$lib/utils/deleteConfirm';
 	import { askConfirm } from '$lib/client/confirm.svelte';
 
@@ -41,6 +42,9 @@
 	let showNewFolderModal = $state(false);
 	let showMoveModal = $state(false);
 	let showRenameModal = $state(false);
+	let showUploadModal = $state(false);
+	let isModalDragging = $state(false);
+	let folderFileInput = $state<HTMLInputElement>();
 
 	let newFolderName = $state('');
 	let newFolderCategory = $state('document');
@@ -107,19 +111,111 @@
 
 
 	// Handlers
+	const IMAGE_EXTS = ['png', 'jpg', 'jpeg', 'gif', 'bmp', 'webp', 'heic', 'svg', 'tiff', 'raw'];
+	const VIDEO_EXTS = ['mp4', 'mkv', 'webm', 'avi', 'mov', 'flv', 'wmv'];
+	const AUDIO_EXTS = ['mp3', 'wav', 'ogg', 'flac', 'm4a', 'aac'];
+
+	function getClientFileType(mimeType: string, fileName: string): 'audio' | 'video' | 'image' | 'document' {
+		const ext = fileName.split('.').pop()?.toLowerCase().trim();
+		if (mimeType.startsWith('audio/') || (ext && AUDIO_EXTS.includes(ext))) return 'audio';
+		if (mimeType.startsWith('video/') || (ext && VIDEO_EXTS.includes(ext))) return 'video';
+		if (mimeType.startsWith('image/') || (ext && IMAGE_EXTS.includes(ext))) return 'image';
+		return 'document';
+	}
+
+	function getAcceptForCategory(category?: string | null): string {
+		switch (category) {
+			case 'image':
+				return 'image/*,.png,.jpg,.jpeg,.gif,.bmp,.webp,.heic,.svg,.tiff,.raw';
+			case 'video':
+				return 'video/*,.mp4,.mkv,.webm,.avi,.mov,.flv,.wmv';
+			case 'audio':
+				return 'audio/*,.mp3,.wav,.ogg,.flac,.m4a,.aac';
+			case 'document':
+				return '.pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt,.csv,.md,.rtf,.odt,.ods,.odp,.json,.xml,.html,.css,.js,.ts,.zip,.rar,.7z,.tar,.gz';
+			default:
+				return '';
+		}
+	}
+
+	function getCategoryLabel(category?: string | null): string {
+		switch (category) {
+			case 'image':
+				return 'Image / Photo';
+			case 'video':
+				return 'Video';
+			case 'audio':
+				return 'Audio / Music';
+			case 'document':
+				return 'Document (non-media)';
+			default:
+				return 'File';
+		}
+	}
+
+	function handleFolderFiles(fileList: FileList | File[]) {
+		if (!currentFolderId || !data.currentFolder) return;
+		const category = data.currentFolder.category;
+		const incoming = Array.from(fileList);
+		if (incoming.length === 0) return;
+
+		const validFiles: File[] = [];
+		const rejectedFiles: File[] = [];
+
+		for (const file of incoming) {
+			if (getClientFileType(file.type, file.name) === category) {
+				validFiles.push(file);
+			} else {
+				rejectedFiles.push(file);
+			}
+		}
+
+		if (rejectedFiles.length > 0) {
+			const preview =
+				rejectedFiles
+					.slice(0, 3)
+					.map((f) => f.name)
+					.join(', ') + (rejectedFiles.length > 3 ? ` +${rejectedFiles.length - 3} more` : '');
+			toast.error(
+				`Only ${getCategoryLabel(category)} files are allowed in "${data.currentFolder.name}". Rejected: ${preview}`
+			);
+		}
+
+		if (validFiles.length > 0) {
+			uploadState.addFiles(validFiles, currentFolderId);
+			showUploadModal = false;
+		}
+	}
+
+	function handleFolderFileInputChange(e: Event) {
+		const target = e.target as HTMLInputElement;
+		if (target.files?.length) {
+			handleFolderFiles(target.files);
+		}
+		target.value = '';
+	}
+
 	function handleDrop(e: DragEvent) {
 		e.preventDefault();
 		isDragging = false;
 		if (e.dataTransfer?.files?.length) {
-			const globalInput = document.getElementById('global-file-upload') as HTMLInputElement;
-			if (globalInput) {
-				globalInput.files = e.dataTransfer.files;
-				globalInput.dispatchEvent(new Event('change', { bubbles: true }));
+			if (currentFolderId && data.currentFolder) {
+				handleFolderFiles(e.dataTransfer.files);
+			} else {
+				const globalInput = document.getElementById('global-file-upload') as HTMLInputElement;
+				if (globalInput) {
+					globalInput.files = e.dataTransfer.files;
+					globalInput.dispatchEvent(new Event('change', { bubbles: true }));
+				}
 			}
 		}
 	}
 
 	function triggerUploadClick() {
+		if (currentFolderId) {
+			showUploadModal = true;
+			return;
+		}
 		const globalInput = document.getElementById('global-file-upload') as HTMLInputElement;
 		if (globalInput) {
 			globalInput.click();
@@ -348,6 +444,12 @@
 					class="flex flex-1 sm:flex-none justify-center items-center gap-2 bg-[#151921] hover:bg-[#1A202A] px-4 py-2.5 border border-[#2A3241] hover:border-primary-container rounded-xl font-medium text-white text-sm transition-colors"
 				>
 					<FolderPlus size={18} /> New Folder
+				</button>
+				<button
+					onclick={() => (showUploadModal = true)}
+					class="flex flex-1 sm:flex-none justify-center items-center gap-2 bg-[#FF6B4A] hover:bg-[#FF8266] px-4 py-2.5 rounded-xl font-medium text-white text-sm transition-colors"
+				>
+					<UploadCloud size={18} /> Upload Files
 				</button>
 			{/if}
 		</div>
@@ -610,6 +712,91 @@
 </div>
 
 <!-- Modals -->
+{#if showUploadModal && currentFolderId && data.currentFolder}
+	<!-- svelte-ignore a11y_click_events_have_key_events -->
+	<!-- svelte-ignore a11y_no_static_element_interactions -->
+	<div
+		class="z-50 fixed inset-0 flex justify-center items-center bg-black/80 backdrop-blur-sm p-4"
+		onclick={() => (showUploadModal = false)}
+	>
+		<div
+			class="bg-[#0B0E14] shadow-2xl p-6 border border-[#2A3241] rounded-2xl w-full max-w-lg"
+			onclick={(e) => e.stopPropagation()}
+		>
+			<div class="flex justify-between items-start mb-4">
+				<div>
+					<h3 class="font-bold text-white text-xl">Upload to {data.currentFolder.name}</h3>
+					<p class="mt-1 text-gray-400 text-sm">
+						Allowed format: <span class="font-medium text-[#FF6B4A]">{getCategoryLabel(data.currentFolder.category)}</span>
+					</p>
+				</div>
+				<button
+					onclick={() => (showUploadModal = false)}
+					class="p-1 text-gray-400 hover:text-white transition-colors"
+					aria-label="Close upload modal"
+				>
+					<X size={20} />
+				</button>
+			</div>
+
+			<input
+				type="file"
+				multiple
+				accept={getAcceptForCategory(data.currentFolder.category)}
+				class="hidden"
+				bind:this={folderFileInput}
+				onchange={handleFolderFileInputChange}
+			/>
+
+			<button
+				type="button"
+				onclick={() => folderFileInput?.click()}
+				ondragover={(e) => {
+					e.preventDefault();
+					e.stopPropagation();
+					isModalDragging = true;
+				}}
+				ondragleave={(e) => {
+					e.preventDefault();
+					e.stopPropagation();
+					isModalDragging = false;
+				}}
+				ondrop={(e) => {
+					e.preventDefault();
+					e.stopPropagation();
+					isModalDragging = false;
+					if (e.dataTransfer?.files?.length) {
+						handleFolderFiles(e.dataTransfer.files);
+					}
+				}}
+				class="flex flex-col justify-center items-center p-10 border-2 border-dashed rounded-2xl w-full text-center transition-colors cursor-pointer {isModalDragging
+					? 'border-[#FF6B4A] bg-[#FF6B4A]/10'
+					: 'border-[#2A3241] bg-[#151921] hover:border-[#FF6B4A]/60 hover:bg-[#1A202A]'}"
+			>
+				<div class="bg-[#0B0E14] mb-4 p-4 rounded-full text-[#FF6B4A]">
+					<UploadCloud size={36} />
+				</div>
+				<p class="font-semibold text-white text-base">
+					Click to browse files or drag & drop here
+				</p>
+				<p class="mt-1 text-gray-400 text-xs">
+					Supports multiple files • Non-{data.currentFolder.category} files will be rejected
+				</p>
+			</button>
+
+			<div class="flex justify-end mt-5">
+				<button
+					type="button"
+					onclick={() => (showUploadModal = false)}
+					class="px-4 py-2 rounded-xl font-medium text-gray-400 hover:text-white text-sm"
+				>
+					Cancel
+				</button>
+			</div>
+		</div>
+	</div>
+{/if}
+
 {#if showNewFolderModal}
 	<div class="z-50 fixed inset-0 flex justify-center items-center bg-black/80 backdrop-blur-sm p-4">
 		<div class="bg-[#0B0E14] shadow-2xl p-6 border border-[#2A3241] rounded-2xl w-full max-w-md">

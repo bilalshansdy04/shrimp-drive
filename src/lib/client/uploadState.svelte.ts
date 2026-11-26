@@ -66,7 +66,7 @@ class UploadState {
 
 
 
-	public async addFiles(fileList: FileList, folderId: string | null = null) {
+	public async addFiles(fileList: FileList | File[], folderId: string | null = null) {
 		if (this.pendingItems.length === 0) {
 			this.items = [];
 		}
